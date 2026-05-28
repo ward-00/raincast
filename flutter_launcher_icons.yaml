@@ -1,0 +1,26 @@
+# flutter pub run flutter_launcher_icons
+flutter_launcher_icons:
+  image_path: "assets/design/logo.png"
+
+  android: true
+  min_sdk_android: 21 # android min sdk min:16, default 21
+  adaptive_icon_background: "#1a3a4a"
+  adaptive_icon_foreground: "assets/design/logo_transparent.png"
+
+  ios: true
+  remove_alpha_ios: true
+
+  web:
+    generate: true
+    image_path: "assets/design/logo.png"
+    background_color: "#1a3a4a"
+    theme_color: "#1a3a4a"
+
+  windows:
+    generate: true
+    image_path: "assets/design/logo.png"
+    icon_size: 48 # min:48, max:256, default: 48
+
+  macos:
+    generate: true
+    image_path: "assets/design/logo.png"
