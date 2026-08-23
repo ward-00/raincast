@@ -22,7 +22,7 @@ class RainfallApp extends StatelessWidget {
     return MaterialApp(
       title: 'Rainfall Forecast',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.dark,
+      theme: AppTheme.light,
       home: const HomeScreen(),
     );
   }
