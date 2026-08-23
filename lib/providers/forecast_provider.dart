@@ -67,6 +67,11 @@ class ForecastProvider extends ChangeNotifier {
       return;
     }
 
+    // Clear previous state immediately so UI updates
+    _history = null;
+    _forecastData = null;
+    _fileName = null;
+
     _setLoading(true);
     try {
       final days = await parseXlsx(Uint8List.fromList(bytes));

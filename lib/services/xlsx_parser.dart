@@ -91,7 +91,7 @@ List<WeatherDay> _parseIsolate(_ParseArgs args) {
   }
 
   if (headerRowIdx < 0) {
-    throw const FormatException('Could not find header row containing "TANGGAL".');
+    throw const FormatException('File format does not match BMKG format. Please check the file.');
   }
 
   // Verify required columns exist

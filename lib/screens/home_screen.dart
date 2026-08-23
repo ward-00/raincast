@@ -943,8 +943,9 @@ class _ChartSectionState extends State<_ChartSection> {
                                       dotData: FlDotData(
                                         show: true,
                                         checkToShowDot: (spot, _) {
-                                          if (peakForecastIdx == null)
+                                          if (peakForecastIdx == null) {
                                             return false;
+                                          }
                                           return spot.x ==
                                               splitX + peakForecastIdx + 1;
                                         },
