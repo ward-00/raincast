@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:excel/excel.dart';
 import 'package:flutter/foundation.dart';
 
@@ -16,9 +18,40 @@ bool _isMissing(dynamic v) {
   return s.isEmpty || s == '8888' || s == '9999';
 }
 
-double _toDouble(dynamic v, {double fallback = 0.0}) {
-  if (_isMissing(v)) return fallback;
-  return double.tryParse(v.toString().trim()) ?? fallback;
+/// Parsed number, or null when the cell is missing or not numeric (e.g. '-').
+double? _toDouble(dynamic v) {
+  if (_isMissing(v)) return null;
+  return double.tryParse(v.toString().trim());
+}
+
+// ─── Missing-value imputation (same as the training pipeline) ────────────────
+const List<String> _kNumericCols = [
+  'TN', 'TX', 'TAVG', 'RH_AVG', 'RR', 'SS', 'FF_X', 'FF_AVG', 'DDD_X',
+];
+
+/// Fills each gap with the value from 1, 2 or 3 days earlier, otherwise with
+/// the median of the surrounding 7 days. Gaps that remain stay null.
+List<double?> _impute(List<double?> values) => [
+  for (int i = 0; i < values.length; i++)
+    values[i] ?? _lagValue(values, i) ?? _windowMedian(values, i),
+];
+
+double? _lagValue(List<double?> values, int i) {
+  for (int lag = 1; lag <= 3 && i - lag >= 0; lag++) {
+    final v = values[i - lag];
+    if (v != null) return v;
+  }
+  return null;
+}
+
+double? _windowMedian(List<double?> values, int i) {
+  final window = <double>[
+    for (int j = max(0, i - 3); j <= min(values.length - 1, i + 3); j++)
+      if (values[j] != null) values[j]!,
+  ]..sort();
+  if (window.isEmpty) return null;
+  final mid = window.length ~/ 2;
+  return window.length.isOdd ? window[mid] : (window[mid - 1] + window[mid]) / 2;
 }
 
 DateTime? _toDate(dynamic v) {
@@ -43,7 +76,8 @@ DateTime? _parseDmY(String s) {
 /// rows. Rows 1–7 (0-indexed: 0–6) are skipped as they contain metadata.
 /// The actual table starts with a header row containing 'TANGGAL'.
 /// Any rows below the data table (e.g. notes) that don't parse cleanly are
-/// silently skipped.
+/// silently skipped. Missing values (8888, 9999, blank, '-') are imputed as
+/// in training; days that can't be imputed are dropped.
 ///
 /// Throws a [FormatException] if:
 ///   - No valid header row is found.
@@ -101,7 +135,9 @@ List<WeatherDay> _parseIsolate(_ParseArgs args) {
   }
 
   // ── Parse data rows ───────────────────────────────────────────────────────
-  final days = <WeatherDay>[];
+  final dates = <DateTime>[];
+  final dddCars = <String>[];
+  final raw = {for (final col in _kNumericCols) col: <double?>[]};
 
   for (int r = headerRowIdx + 1; r < rows.length; r++) {
     final row = rows[r];
@@ -125,24 +161,37 @@ List<WeatherDay> _parseIsolate(_ParseArgs args) {
     final date = _toDate(rawDate);
     if (date == null) continue;
 
+    dates.add(date);
+    dddCars.add(cell('DDD_CAR')?.toString().trim().toUpperCase() ?? '');
+    for (final col in _kNumericCols) {
+      raw[col]!.add(_toDouble(cell(col)));
+    }
+  }
+
+  // ── Impute gaps, then drop days that still have one ───────────────────────
+  final filled = {for (final col in _kNumericCols) col: _impute(raw[col]!)};
+  final days = <WeatherDay>[];
+
+  for (int i = 0; i < dates.length; i++) {
+    double? v(String col) => filled[col]![i];
+    if (_kNumericCols.any((col) => v(col) == null)) continue;
+
     // Parse DDD_CAR: may be compass string ('N','S','C', …) or numeric
-    final dddCarRaw = cell('DDD_CAR')?.toString().trim().toUpperCase() ?? '';
+    final dddCarRaw = dddCars[i];
     final isCalm = dddCarRaw == 'C';
     final dddCarDeg = kWindMap[dddCarRaw] ?? double.tryParse(dddCarRaw) ?? 0.0;
 
-    final dddXRaw = _toDouble(cell('DDD_X'));
-
     days.add(WeatherDay(
-      date:      date,
-      tn:        _toDouble(cell('TN')),
-      tx:        _toDouble(cell('TX')),
-      tavg:      _toDouble(cell('TAVG')),
-      rhAvg:     _toDouble(cell('RH_AVG')),
-      rr:        _toDouble(cell('RR')),
-      ss:        _toDouble(cell('SS')),
-      ffX:       _toDouble(cell('FF_X')),
-      ffAvg:     _toDouble(cell('FF_AVG')),
-      dddXDeg:   dddXRaw,
+      date:      dates[i],
+      tn:        v('TN')!,
+      tx:        v('TX')!,
+      tavg:      v('TAVG')!,
+      rhAvg:     v('RH_AVG')!,
+      rr:        v('RR')!,
+      ss:        v('SS')!,
+      ffX:       v('FF_X')!,
+      ffAvg:     v('FF_AVG')!,
+      dddXDeg:   v('DDD_X')!,
       dddCarDeg: dddCarDeg,
       isCalm:    isCalm,
     ));

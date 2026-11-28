@@ -1,0 +1,36 @@
+{
+  "datasets": [
+    {
+      "id": "deli-serdang-rainy-2026",
+      "title": "Deli Serdang",
+      "subtitle": "Rainy season · Oct 2026",
+      "season": "rainy",
+      "file": "deli_serdang_rainy_2026.xlsx",
+      "inputEnd": "2026-09-30"
+    },
+    {
+      "id": "deli-serdang-dry-2026",
+      "title": "Deli Serdang",
+      "subtitle": "Dry season · Feb 2026",
+      "season": "dry",
+      "file": "deli_serdang_dry_2026.xlsx",
+      "inputEnd": "2026-01-31"
+    },
+    {
+      "id": "medan-rainy-2026",
+      "title": "Medan",
+      "subtitle": "Rainy season · Oct 2026",
+      "season": "rainy",
+      "file": "medan_rainy_2026.xlsx",
+      "inputEnd": "2026-09-30"
+    },
+    {
+      "id": "medan-dry-2026",
+      "title": "Medan",
+      "subtitle": "Dry season · Feb 2026",
+      "season": "dry",
+      "file": "medan_dry_2026.xlsx",
+      "inputEnd": "2026-01-31"
+    }
+  ]
+}

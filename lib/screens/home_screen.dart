@@ -1,54 +1,80 @@
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:raincast_v2/models/weather_day.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../models/weather_day.dart';
 import '../providers/forecast_provider.dart';
+import '../services/dataset_catalog.dart';
 import '../services/forecaster.dart';
+import '../services/outlook.dart';
 import '../theme/app_theme.dart';
 
-// ─── Rainfall category helper ─────────────────────────────────────────────────
-enum RainfallCategory { dry, light, moderate, heavy }
-
-extension RainfallCategoryX on RainfallCategory {
+// ─── Weekly outlook styling ───────────────────────────────────────────────────
+extension WeekOutlookX on WeekOutlook {
   String get label {
     switch (this) {
-      case RainfallCategory.dry:
-        return 'Dry';
-      case RainfallCategory.light:
-        return 'Light';
-      case RainfallCategory.moderate:
-        return 'Moderate';
-      case RainfallCategory.heavy:
-        return 'Heavy';
+      case WeekOutlook.mostlyDry:
+        return 'Mostly dry';
+      case WeekOutlook.someShowers:
+        return 'Occasional rain';
+      case WeekOutlook.rainy:
+        return 'Frequent rain';
+      case WeekOutlook.wetMostDays:
+        return 'Persistent rain';
     }
   }
 
   Color get color {
     switch (this) {
-      case RainfallCategory.dry:
-        return const Color(0xFF5A6B5A);
-      case RainfallCategory.light:
+      case WeekOutlook.mostlyDry:
+        return const Color(0xFFB9BDA8);
+      case WeekOutlook.someShowers:
         return const Color(0xFFE1FA54);
-      case RainfallCategory.moderate:
+      case WeekOutlook.rainy:
         return const Color(0xFF4DCFB4);
-      case RainfallCategory.heavy:
-        return const Color(0xFFE05050);
+      case WeekOutlook.wetMostDays:
+        return const Color(0xFF6FA8FF);
+    }
+  }
+
+  IconData get icon {
+    switch (this) {
+      case WeekOutlook.mostlyDry:
+        return Icons.wb_sunny_rounded;
+      case WeekOutlook.someShowers:
+        return Icons.grain_rounded;
+      case WeekOutlook.rainy:
+        return Icons.water_drop_rounded;
+      case WeekOutlook.wetMostDays:
+        return Icons.thunderstorm_rounded;
     }
   }
 }
 
-RainfallCategory categorize(double mm) {
-  if (mm < 1.0) return RainfallCategory.dry;
-  if (mm < 10.0) return RainfallCategory.light;
-  if (mm < 50.0) return RainfallCategory.moderate;
-  return RainfallCategory.heavy;
-}
+// ─── Date helpers ─────────────────────────────────────────────────────────────
+const List<String> _kMonths = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+/// e.g. 2026/04/06
+String _fmtDate(DateTime d) =>
+    '${d.year}/${d.month.toString().padLeft(2, '0')}/${d.day.toString().padLeft(2, '0')}';
+
+/// e.g. 6 Apr
+String _fmtShort(DateTime d) => '${d.day} ${_kMonths[d.month - 1]}';
+
+/// e.g. 6 Apr 2026
+String _fmtLong(DateTime d) => '${_fmtShort(d)} ${d.year}';
+
+/// Scrolled into view once a forecast finishes.
+final GlobalKey _outlookKey = GlobalKey();
 
 // ─── Model subtitle descriptions ──────────────────────────────────────────────
 const Map<ModelType, String> _modelSubtitles = {
@@ -75,14 +101,15 @@ class HomeScreen extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    _DatasetPicker(),
+                    const SizedBox(height: 12),
                     _ModelSelector(),
                     const SizedBox(height: 12),
-                    _FileSection(),
-                    const SizedBox(height: 12),
-                    _HistoricalSummarySection(),
-                    _ChartSection(),
-                    _ForecastDataTable(),
                     _ErrorBanner(),
+                    _OutlookSection(key: _outlookKey),
+                    _ChartSection(),
+                    _HistoricalSummarySection(),
+                    _WhyCalmCard(),
                   ],
                 ),
               ),
@@ -278,8 +305,50 @@ class _ModelSelector extends StatelessWidget {
               );
             }).toList(),
           ),
+          const SizedBox(height: 14),
+          const Divider(),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: provider.hasData && !provider.isLoading
+                  ? () => _run(provider)
+                  : null,
+              icon: provider.isLoading && provider.hasData
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: AppColors.onPrimary,
+                      ),
+                    )
+                  : const Icon(Icons.auto_graph_rounded, size: 18),
+              label: Text(
+                provider.isLoading && provider.hasData
+                    ? 'Running…'
+                    : provider.hasData
+                    ? 'Run Forecast'
+                    : 'Select a dataset',
+              ),
+            ),
+          ),
         ],
       ),
+    );
+  }
+
+  /// Runs the forecast, then brings the outlook into view on small screens.
+  Future<void> _run(ForecastProvider provider) async {
+    await provider.runForecastAction();
+    await WidgetsBinding.instance.endOfFrame;
+    final target = _outlookKey.currentContext;
+    if (target == null || !target.mounted) return;
+    await Scrollable.ensureVisible(
+      target,
+      duration: const Duration(milliseconds: 450),
+      curve: Curves.easeOutCubic,
+      alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
     );
   }
 }
@@ -348,114 +417,173 @@ class _ModelButton extends StatelessWidget {
   }
 }
 
-// ─── File Section ─────────────────────────────────────────────────────────────
-class _FileSection extends StatelessWidget {
+// ─── Dataset Picker ───────────────────────────────────────────────────────────
+class _DatasetPicker extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<ForecastProvider>();
+
+    Widget body;
+    if (provider.catalogLoading) {
+      body = const Padding(
+        padding: EdgeInsets.symmetric(vertical: 20),
+        child: Center(
+          child: SizedBox(
+            width: 20,
+            height: 20,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: AppColors.primary,
+            ),
+          ),
+        ),
+      );
+    } else if (provider.catalogError != null || provider.datasets.isEmpty) {
+      body = Text(
+        provider.catalogError ??
+            'No datasets yet. Add BMKG files to $kDatasetDir and list them '
+                'in $kDatasetManifest.',
+        style: GoogleFonts.inter(color: AppColors.error, fontSize: 12),
+      );
+    } else {
+      body = LayoutBuilder(
+        builder: (context, constraints) {
+          const gap = 8.0;
+          final columns = constraints.maxWidth >= 900
+              ? 4
+              : constraints.maxWidth >= 560
+              ? 3
+              : 2;
+          final tileWidth =
+              ((constraints.maxWidth - gap * (columns - 1)) / columns)
+                  .floorToDouble();
+          return Wrap(
+            spacing: gap,
+            runSpacing: gap,
+            children: [
+              for (final ds in provider.datasets)
+                SizedBox(
+                  width: tileWidth,
+                  child: _DatasetTile(dataset: ds),
+                ),
+            ],
+          );
+        },
+      );
+    }
+
     return _GlassCard(
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _SectionLabel(label: 'Input Data Source'),
-                    const SizedBox(height: 6),
-                    if (provider.fileName != null) ...[
-                      Row(
-                        children: [
-                          const Icon(
-                            Icons.check_circle_rounded,
-                            size: 14,
-                            color: AppColors.success,
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              provider.fileName!,
-                              style: GoogleFonts.inter(
-                                color: AppColors.textPrimary,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (provider.history != null) ...[
-                        const SizedBox(height: 4),
-                        _FileMetaRow(history: provider.history!),
-                      ],
-                    ] else
-                      Text(
-                        'No file selected',
-                        style: GoogleFonts.inter(
-                          color: AppColors.textPrimary,
-                          fontSize: 13,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              _SmallButton(
-                label: 'Upload .xlsx',
-                icon: Icons.upload_file_rounded,
-                onTap: provider.isLoading ? null : provider.pickAndLoadFile,
-              ),
-            ],
-          ),
-          if (provider.hasFile) ...[
-            const SizedBox(height: 14),
-            const Divider(),
-            const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                onPressed: provider.isLoading
-                    ? null
-                    : provider.runForecastAction,
-                icon: provider.isLoading
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: AppColors.onPrimary,
-                        ),
-                      )
-                    : const Icon(Icons.auto_graph_rounded, size: 18),
-                label: Text(provider.isLoading ? 'Running…' : 'Run Forecast'),
-              ),
-            ),
-          ],
+          _SectionLabel(label: 'Dataset'),
+          const SizedBox(height: 10),
+          body,
         ],
       ),
     );
   }
 }
 
-class _FileMetaRow extends StatelessWidget {
-  final List<WeatherDay> history;
-  const _FileMetaRow({required this.history});
+class _DatasetTile extends StatelessWidget {
+  final DemoDataset dataset;
+  const _DatasetTile({required this.dataset});
+
+  IconData get _seasonIcon {
+    switch (dataset.season) {
+      case DatasetSeason.rainy:
+        return Icons.water_drop_rounded;
+      case DatasetSeason.dry:
+        return Icons.wb_sunny_rounded;
+      case DatasetSeason.transition:
+        return Icons.filter_drama_rounded;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final count = history.length;
-    final start = history.first.date;
-    final end = history.last.date;
-    final dateStr =
-        '${start.year}/${start.month.toString().padLeft(2, '0')}/${start.day.toString().padLeft(2, '0')}'
-        ' – '
-        '${end.year}/${end.month.toString().padLeft(2, '0')}/${end.day.toString().padLeft(2, '0')}';
-    return Text(
-      '$count rows · $dateStr',
-      style: GoogleFonts.inter(color: AppColors.textPrimary, fontSize: 11),
+    final provider = context.watch<ForecastProvider>();
+    final isSelected = provider.selectedDataset?.id == dataset.id;
+    final error = provider.datasetError(dataset);
+    final isBusy = isSelected && provider.isLoading && !provider.hasData;
+    final enabled = error == null && !provider.isLoading;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      height: 104,
+      decoration: BoxDecoration(
+        color: isSelected ? AppColors.primaryDim : AppColors.surfaceAlt,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isSelected ? AppColors.primary : AppColors.border,
+          width: isSelected ? 1.5 : 1,
+        ),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: enabled ? () => provider.selectDataset(dataset) : null,
+          borderRadius: BorderRadius.circular(12),
+          splashColor: AppColors.primary.withAlpha(30),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      error != null ? Icons.error_outline_rounded : _seasonIcon,
+                      size: 18,
+                      color: error != null
+                          ? AppColors.error
+                          : isSelected
+                          ? AppColors.primary
+                          : AppColors.textPrimary.withAlpha(200),
+                    ),
+                    const Spacer(),
+                    if (isBusy)
+                      const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.primary,
+                        ),
+                      ),
+                  ],
+                ),
+                const Spacer(),
+                Text(
+                  dataset.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    color: isSelected
+                        ? AppColors.primary
+                        : AppColors.textPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  error ?? dataset.subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    color: error != null
+                        ? AppColors.error
+                        : AppColors.textPrimary.withAlpha(170),
+                    fontSize: error != null ? 10 : 11,
+                    height: 1.3,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -471,7 +599,7 @@ class _HistoricalSummarySection extends StatelessWidget {
     final rrs = history.map((d) => d.rr).toList();
     final last30 = rrs.length >= 30 ? rrs.sublist(rrs.length - 30) : rrs;
     final total = last30.fold(0.0, (a, b) => a + b);
-    final avg = total / last30.length;
+    final rainyDays = last30.where(isRainyDay).length;
     final peak = last30.reduce((a, b) => a > b ? a : b);
 
     return Padding(
@@ -498,9 +626,9 @@ class _HistoricalSummarySection extends StatelessWidget {
                 ),
                 const SizedBox(width: 8),
                 _StatChip(
-                  icon: Icons.show_chart_rounded,
-                  label: 'Daily Avg',
-                  value: '${avg.toStringAsFixed(1)} mm',
+                  icon: Icons.cloud_outlined,
+                  label: 'Rainy Days',
+                  value: '$rainyDays / ${last30.length}',
                   accent: AppColors.primary,
                 ),
                 const SizedBox(width: 8),
@@ -519,7 +647,391 @@ class _HistoricalSummarySection extends StatelessWidget {
   }
 }
 
+// ─── Outlook ──────────────────────────────────────────────────────────────────
+/// The headline result: rough chance of rain per week instead of daily mm,
+/// with an optional reveal of what really happened.
+class _OutlookSection extends StatelessWidget {
+  const _OutlookSection({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = context.watch<ForecastProvider>();
+    final dataset = provider.selectedDataset;
+    final weeks = provider.weeks;
+    final dates = provider.historicalDates;
+    if (dataset == null || weeks.isEmpty || dates.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final firstDay = dates.last.add(const Duration(days: 1));
+    final expected = weeks.fold(0.0, (a, w) => a + w.expectedRainyDays);
+    final forecastDays = weeks.fold(0, (a, w) => a + w.length);
+    final lastDay = firstDay.add(Duration(days: forecastDays - 1));
+    final rr = provider.historicalRr;
+    final past = rr.length >= 30 ? rr.sublist(rr.length - 30) : rr;
+    final pastRainy = past.where(isRainyDay).length;
+
+    final revealed = provider.revealActual;
+    final actual = provider.actualRr;
+    final scored = weeks.where((w) => w.categoryDistance != null).toList();
+    final hits = scored.where((w) => w.categoryDistance == 0).length;
+    final near = scored.where((w) => w.categoryDistance == 1).length;
+    final misses = scored.length - hits - near;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: _GlassCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: _SectionLabel(
+                    label: '30-Day Outlook · ${dataset.title}',
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _Badge(
+                  label: provider.selectedModel.label.toUpperCase(),
+                  color: AppColors.forecast,
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(
+                    text: '≈ ${expected.round()}',
+                    style: GoogleFonts.inter(
+                      color: AppColors.forecast,
+                      fontSize: 32,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  TextSpan(
+                    text: '  expected rainy days',
+                    style: GoogleFonts.inter(
+                      color: AppColors.textPrimary,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${_fmtShort(firstDay)} – ${_fmtLong(lastDay)} · '
+              'Previous 30 days: $pastRainy',
+              style: GoogleFonts.inter(
+                color: AppColors.textPrimary.withAlpha(180),
+                fontSize: 12,
+                height: 1.5,
+              ),
+            ),
+            if (revealed) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.primaryDim,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.primary.withAlpha(90)),
+                ),
+                child: Text(
+                  'Observed: ${actual.where(isRainyDay).length} rainy days · '
+                  '$hits hit, $near near, $misses miss',
+                  style: GoogleFonts.inter(
+                    color: AppColors.primary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    height: 1.4,
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
+            _WeekGrid(weeks: weeks, firstDay: firstDay, revealed: revealed),
+            if (provider.hasActual) ...[
+              const SizedBox(height: 14),
+              revealed
+                  ? OutlinedButton.icon(
+                      onPressed: provider.toggleRevealActual,
+                      icon: const Icon(Icons.visibility_off_rounded, size: 18),
+                      label: const Text('Hide Observed Rainfall'),
+                    )
+                  : ElevatedButton.icon(
+                      onPressed: provider.toggleRevealActual,
+                      icon: const Icon(Icons.visibility_rounded, size: 18),
+                      label: const Text('Show Observed Rainfall'),
+                    ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _WeekGrid extends StatelessWidget {
+  final List<ForecastWeek> weeks;
+  final DateTime firstDay;
+  final bool revealed;
+
+  const _WeekGrid({
+    required this.weeks,
+    required this.firstDay,
+    required this.revealed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final perRow = constraints.maxWidth >= 720 ? 4 : 2;
+        final rows = <Widget>[];
+        for (int i = 0; i < weeks.length; i += perRow) {
+          if (rows.isNotEmpty) rows.add(const SizedBox(height: 8));
+          rows.add(
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (int j = 0; j < perRow; j++) ...[
+                    if (j > 0) const SizedBox(width: 8),
+                    Expanded(
+                      child: i + j < weeks.length
+                          ? _WeekTile(
+                              week: weeks[i + j],
+                              firstDay: firstDay,
+                              revealed: revealed,
+                            )
+                          : const SizedBox(),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        }
+        return Column(children: rows);
+      },
+    );
+  }
+}
+
+class _WeekTile extends StatelessWidget {
+  final ForecastWeek week;
+  final DateTime firstDay;
+  final bool revealed;
+
+  const _WeekTile({
+    required this.week,
+    required this.firstDay,
+    required this.revealed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final outlook = week.outlook;
+    final start = firstDay.add(Duration(days: week.startDay));
+    final end = start.add(Duration(days: week.length - 1));
+    final actualMm = week.actualMm;
+    final actualOutlook = week.actualOutlook;
+    final distance = week.categoryDistance;
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceAlt,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: outlook.color.withAlpha(70)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                'WEEK ${week.number}',
+                style: GoogleFonts.inter(
+                  color: AppColors.textPrimary,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.8,
+                ),
+              ),
+              const Spacer(),
+              if (revealed && distance != null) _MatchBadge(distance: distance),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            '${_fmtShort(start)} – ${_fmtShort(end)}',
+            style: GoogleFonts.inter(
+              color: AppColors.textPrimary.withAlpha(170),
+              fontSize: 11,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Icon(outlook.icon, size: 18, color: outlook.color),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  outlook.label,
+                  style: GoogleFonts.inter(
+                    color: outlook.color,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '≈ ${week.expectedRainyDays.round()}/${week.length} rainy days',
+            style: GoogleFonts.inter(
+              color: AppColors.textPrimary,
+              fontSize: 12,
+            ),
+          ),
+          const SizedBox(height: 10),
+          _DayStrip(
+            colors: [
+              for (final p in week.chances)
+                AppColors.forecast.withAlpha((25 + p * 200).round()),
+            ],
+          ),
+          if (revealed) ...[
+            const SizedBox(height: 12),
+            const Divider(height: 1),
+            const SizedBox(height: 10),
+            if (actualMm != null && actualOutlook != null) ...[
+              Text(
+                'OBSERVED',
+                style: GoogleFonts.inter(
+                  color: AppColors.primary,
+                  fontSize: 9,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.8,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '${week.actualRainyDays}/${week.length} rainy days',
+                style: GoogleFonts.inter(
+                  color: AppColors.textPrimary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '${week.actualTotalMm!.toStringAsFixed(0)} mm · '
+                '${actualOutlook.label}',
+                style: GoogleFonts.inter(
+                  color: AppColors.textPrimary.withAlpha(170),
+                  fontSize: 11,
+                ),
+              ),
+              const SizedBox(height: 8),
+              _DayStrip(
+                colors: [
+                  for (final mm in actualMm)
+                    isRainyDay(mm)
+                        ? AppColors.primary
+                        : AppColors.primary.withAlpha(30),
+                ],
+              ),
+            ] else
+              Text(
+                'No observations',
+                style: GoogleFonts.inter(
+                  color: AppColors.textPrimary.withAlpha(140),
+                  fontSize: 11,
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// One small cell per day.
+class _DayStrip extends StatelessWidget {
+  final List<Color> colors;
+  const _DayStrip({required this.colors});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        for (int i = 0; i < colors.length; i++)
+          Expanded(
+            child: Container(
+              height: 10,
+              margin: EdgeInsets.only(right: i < colors.length - 1 ? 3 : 0),
+              decoration: BoxDecoration(
+                color: colors[i],
+                borderRadius: BorderRadius.circular(3),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _MatchBadge extends StatelessWidget {
+  /// Categories between predicted and actual outlook.
+  final int distance;
+  const _MatchBadge({required this.distance});
+
+  @override
+  Widget build(BuildContext context) {
+    final (label, color, icon) = switch (distance) {
+      0 => ('Hit', AppColors.success, Icons.check_rounded),
+      1 => ('Near', AppColors.warning, Icons.trending_flat_rounded),
+      _ => ('Miss', AppColors.error, Icons.close_rounded),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withAlpha(25),
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: color.withAlpha(90)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 11, color: color),
+          const SizedBox(width: 3),
+          Text(
+            label,
+            style: GoogleFonts.inter(
+              color: color,
+              fontSize: 9,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 // ─── Chart Section ────────────────────────────────────────────────────────────
+enum _Series { history, chance, actual, raw }
+
 class _ChartSection extends StatefulWidget {
   @override
   State<_ChartSection> createState() => _ChartSectionState();
@@ -527,6 +1039,7 @@ class _ChartSection extends StatefulWidget {
 
 class _ChartSectionState extends State<_ChartSection> {
   double _zoomLevel = 1.0;
+  bool _showRaw = false;
   final ScrollController _scrollController = ScrollController();
   List<WeatherDay>? _lastHistory;
 
@@ -541,11 +1054,19 @@ class _ChartSectionState extends State<_ChartSection> {
   void _zoomOut() =>
       setState(() => _zoomLevel = (_zoomLevel - 0.5).clamp(1.0, 10.0));
 
+  /// Date for chart index [idx]; indices past the history are forecast days.
+  static DateTime _dateAt(int idx, List<DateTime> dates) => idx < dates.length
+      ? dates[idx]
+      : dates.last.add(Duration(days: idx - dates.length + 1));
+
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<ForecastProvider>();
     final historical = provider.historicalRr;
+    final dates = provider.historicalDates;
     final forecast = provider.forecastData;
+    final actual = provider.actualRr;
+    final showActual = forecast != null && provider.revealActual;
 
     if (_lastHistory != provider.history) {
       _lastHistory = provider.history;
@@ -572,7 +1093,7 @@ class _ChartSectionState extends State<_ChartSection> {
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    'Upload a file and run forecast\nto see the chart',
+                    'Select a dataset to view rainfall data',
                     textAlign: TextAlign.center,
                     style: GoogleFonts.inter(
                       color: AppColors.textPrimary,
@@ -588,39 +1109,128 @@ class _ChartSectionState extends State<_ChartSection> {
       );
     }
 
-    final histSpots = <FlSpot>[
-      for (int i = 0; i < historical.length; i++)
-        FlSpot(i.toDouble(), historical[i]),
+    final splitX = (historical.length - 1).toDouble();
+    // Chart x of forecast day i (0-based); the observed days share it.
+    double dayX(int i) => (historical.length + i).toDouble();
+    final chances = forecast?.map(chanceOfRain).toList();
+
+    final bars = <(_Series, LineChartBarData)>[
+      (
+        _Series.history,
+        LineChartBarData(
+          spots: [
+            for (int i = 0; i < historical.length; i++)
+              FlSpot(i.toDouble(), historical[i]),
+          ],
+          isCurved: true,
+          curveSmoothness: 0.35,
+          color: AppColors.primary,
+          barWidth: 2,
+          dotData: FlDotData(
+            show: true,
+            checkToShowDot: (spot, _) => spot.x == splitX,
+            getDotPainter: (spot, percent, barData, index) =>
+                FlDotCirclePainter(
+                  radius: 4,
+                  color: AppColors.primary,
+                  strokeWidth: 2,
+                  strokeColor: AppColors.background,
+                ),
+          ),
+          belowBarData: BarAreaData(
+            show: true,
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                AppColors.primary.withAlpha(50),
+                AppColors.primary.withAlpha(0),
+              ],
+            ),
+          ),
+        ),
+      ),
+      // Invisible line along the axis so forecast days get a tooltip.
+      if (chances != null)
+        (
+          _Series.chance,
+          LineChartBarData(
+            spots: [
+              for (int i = 0; i < chances.length; i++) FlSpot(dayX(i), 0),
+            ],
+            color: Colors.transparent,
+            barWidth: 0,
+            dotData: const FlDotData(show: false),
+          ),
+        ),
+      if (showActual && actual.isNotEmpty)
+        (
+          _Series.actual,
+          LineChartBarData(
+            spots: [
+              FlSpot(splitX, historical.last),
+              for (int i = 0; i < actual.length; i++)
+                FlSpot(dayX(i), actual[i]),
+            ],
+            isCurved: true,
+            curveSmoothness: 0.35,
+            color: AppColors.primary,
+            barWidth: 2,
+            dotData: const FlDotData(show: false),
+            belowBarData: BarAreaData(
+              show: true,
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  AppColors.primary.withAlpha(50),
+                  AppColors.primary.withAlpha(0),
+                ],
+              ),
+            ),
+          ),
+        ),
+      if (forecast != null && _showRaw)
+        (
+          _Series.raw,
+          LineChartBarData(
+            spots: [
+              FlSpot(splitX, historical.last),
+              for (int i = 0; i < forecast.length; i++)
+                FlSpot(dayX(i), forecast[i]),
+            ],
+            isCurved: true,
+            curveSmoothness: 0.35,
+            color: AppColors.forecast,
+            barWidth: 2,
+            dashArray: [6, 4],
+            dotData: const FlDotData(show: false),
+          ),
+        ),
     ];
 
-    final forecastSpots = <FlSpot>[];
-    if (forecast != null) {
-      final offset = historical.length - 1;
-      forecastSpots.add(FlSpot(offset.toDouble(), historical.last));
-      for (int i = 0; i < forecast.length; i++) {
-        forecastSpots.add(FlSpot((offset + i + 1).toDouble(), forecast[i]));
-      }
-    }
-
-    final allValues = [...historical, ...?forecast];
+    // Observed days count toward the scale even while hidden, so revealing
+    // them doesn't rescale the chart.
+    final allValues = [...historical, ...?forecast, ...actual];
     final maxY = (allValues.reduce((a, b) => a > b ? a : b) * 1.2).clamp(
       10.0,
       double.infinity,
     );
-    final splitX = (historical.length - 1).toDouble();
-    final totalDays = splitX + (forecast != null ? 30 : 0);
+    final totalDays = forecast != null
+        ? dayX(forecast.length - 1) + 0.5
+        : splitX;
 
-    int? peakForecastIdx;
-    if (forecast != null && forecast.isNotEmpty) {
-      double peak = forecast[0];
-      peakForecastIdx = 0;
-      for (int i = 1; i < forecast.length; i++) {
-        if (forecast[i] > peak) {
-          peak = forecast[i];
-          peakForecastIdx = i;
-        }
-      }
-    }
+    final chanceColumns = <VerticalRangeAnnotation>[
+      if (chances != null)
+        for (int i = 0; i < chances.length; i++)
+          VerticalRangeAnnotation(
+            x1: dayX(i) - 0.46,
+            x2: dayX(i) + 0.46,
+            color: AppColors.forecast.withAlpha(
+              (10 + chances[i] * 110).round(),
+            ),
+          ),
+    ];
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -646,11 +1256,6 @@ class _ChartSectionState extends State<_ChartSection> {
                   ],
                 ),
                 const Spacer(),
-                _LegendDot(color: AppColors.primary, label: 'Historical'),
-                const SizedBox(width: 12),
-                if (forecast != null)
-                  _LegendDot(color: AppColors.forecast, label: 'Forecast'),
-                const SizedBox(width: 12),
                 _ZoomButton(
                   icon: Icons.remove,
                   onTap: _zoomLevel > 1.0 ? _zoomOut : null,
@@ -676,6 +1281,23 @@ class _ChartSectionState extends State<_ChartSection> {
                 ),
               ],
             ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 14,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                _LegendDot(color: AppColors.primary, label: 'Observed'),
+                if (forecast != null)
+                  const _LegendSwatch(label: 'Rain probability'),
+                if (forecast != null)
+                  _ToggleChip(
+                    label: 'Raw output (mm)',
+                    selected: _showRaw,
+                    onTap: () => setState(() => _showRaw = !_showRaw),
+                  ),
+              ],
+            ),
             const SizedBox(height: 16),
             SizedBox(
               height: 320,
@@ -691,9 +1313,9 @@ class _ChartSectionState extends State<_ChartSection> {
 
                   final weekLines = <VerticalLine>[
                     if (forecast != null)
-                      for (int w = 7; w <= 28; w += 7)
+                      for (final start in kWeekStarts.skip(1))
                         VerticalLine(
-                          x: splitX + w,
+                          x: dayX(start) - 0.5,
                           color: AppColors.border.withAlpha(80),
                           strokeWidth: 1,
                           dashArray: [4, 6],
@@ -719,6 +1341,9 @@ class _ChartSectionState extends State<_ChartSection> {
                                 minY: 0,
                                 maxY: maxY,
                                 clipData: const FlClipData.all(),
+                                rangeAnnotations: RangeAnnotations(
+                                  verticalRangeAnnotations: chanceColumns,
+                                ),
                                 lineTouchData: LineTouchData(
                                   touchTooltipData: LineTouchTooltipData(
                                     getTooltipColor: (_) =>
@@ -727,37 +1352,47 @@ class _ChartSectionState extends State<_ChartSection> {
                                       color: AppColors.border,
                                     ),
                                     tooltipRoundedRadius: 10,
+                                    maxContentWidth: 170,
+                                    fitInsideHorizontally: true,
+                                    fitInsideVertically: true,
                                     getTooltipItems: (touchedSpots) {
+                                      var needsDate = true;
                                       return touchedSpots.map((spot) {
-                                        final idx = spot.x.toInt();
-                                        String dateLabel = '';
-                                        if (idx <
-                                            provider.historicalDates.length) {
-                                          final d =
-                                              provider.historicalDates[idx];
-                                          dateLabel =
-                                              '${d.year}/${d.month.toString().padLeft(2, '0')}/${d.day.toString().padLeft(2, '0')}';
-                                        } else if (provider
-                                            .historicalDates
-                                            .isNotEmpty) {
-                                          final daysAhead =
-                                              idx -
-                                              provider.historicalDates.length +
-                                              1;
-                                          final d = provider
-                                              .historicalDates
-                                              .last
-                                              .add(Duration(days: daysAhead));
-                                          dateLabel =
-                                              '${d.year}/${d.month.toString().padLeft(2, '0')}/${d.day.toString().padLeft(2, '0')}';
+                                        final series = bars[spot.barIndex].$1;
+                                        // The actual and raw lines start at the
+                                        // last measured day; don't repeat it.
+                                        if ((series == _Series.actual ||
+                                                series == _Series.raw) &&
+                                            spot.x == splitX) {
+                                          return null;
                                         }
-                                        final isHist = spot.barIndex == 0;
+                                        final idx = spot.x.round();
+                                        final (text, color) = switch (series) {
+                                          _Series.history => (
+                                            '${spot.y.toStringAsFixed(1)} mm',
+                                            AppColors.primary,
+                                          ),
+                                          _Series.chance => (
+                                            'Rain probability ≈ ${(chances![idx - historical.length] * 10).round() * 10}%',
+                                            AppColors.forecast,
+                                          ),
+                                          _Series.actual => (
+                                            'Observed: ${spot.y.toStringAsFixed(1)} mm',
+                                            AppColors.primary,
+                                          ),
+                                          _Series.raw => (
+                                            'Model: ${spot.y.toStringAsFixed(2)} mm',
+                                            AppColors.forecast.withAlpha(190),
+                                          ),
+                                        };
+                                        final date = needsDate
+                                            ? '${_fmtDate(_dateAt(idx, dates))}\n'
+                                            : '';
+                                        needsDate = false;
                                         return LineTooltipItem(
-                                          '$dateLabel\n${spot.y.toStringAsFixed(2)} mm',
+                                          '$date$text',
                                           GoogleFonts.inter(
-                                            color: isHist
-                                                ? AppColors.primary
-                                                : AppColors.forecast,
+                                            color: color,
                                             fontSize: 11,
                                             fontWeight: FontWeight.w600,
                                             height: 1.5,
@@ -817,28 +1452,15 @@ class _ChartSectionState extends State<_ChartSection> {
                                       interval: bottomInterval,
                                       getTitlesWidget: (value, meta) {
                                         final idx = value.toInt();
-                                        if (idx < 0) return const SizedBox();
+                                        if (idx < 0 || dates.isEmpty) {
+                                          return const SizedBox();
+                                        }
                                         if (value < meta.max &&
                                             (meta.max - value) <
                                                 bottomInterval * 0.75) {
                                           return const SizedBox();
                                         }
-                                        DateTime date;
-                                        if (idx <
-                                            provider.historicalDates.length) {
-                                          date = provider.historicalDates[idx];
-                                        } else if (provider
-                                            .historicalDates
-                                            .isNotEmpty) {
-                                          final daysAhead =
-                                              idx -
-                                              provider.historicalDates.length +
-                                              1;
-                                          date = provider.historicalDates.last
-                                              .add(Duration(days: daysAhead));
-                                        } else {
-                                          return const SizedBox();
-                                        }
+                                        final date = _dateAt(idx, dates);
                                         final isInForecast =
                                             forecast != null &&
                                             idx > splitX.toInt();
@@ -899,79 +1521,7 @@ class _ChartSectionState extends State<_ChartSection> {
                                     ...weekLines,
                                   ],
                                 ),
-                                lineBarsData: [
-                                  LineChartBarData(
-                                    spots: histSpots,
-                                    isCurved: true,
-                                    curveSmoothness: 0.35,
-                                    color: AppColors.primary,
-                                    barWidth: 2,
-                                    dotData: FlDotData(
-                                      show: true,
-                                      checkToShowDot: (spot, _) =>
-                                          spot.x == splitX,
-                                      getDotPainter:
-                                          (spot, percent, barData, index) =>
-                                              FlDotCirclePainter(
-                                                radius: 4,
-                                                color: AppColors.primary,
-                                                strokeWidth: 2,
-                                                strokeColor:
-                                                    AppColors.background,
-                                              ),
-                                    ),
-                                    belowBarData: BarAreaData(
-                                      show: true,
-                                      gradient: LinearGradient(
-                                        begin: Alignment.topCenter,
-                                        end: Alignment.bottomCenter,
-                                        colors: [
-                                          AppColors.primary.withAlpha(50),
-                                          AppColors.primary.withAlpha(0),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                  if (forecastSpots.isNotEmpty)
-                                    LineChartBarData(
-                                      spots: forecastSpots,
-                                      isCurved: true,
-                                      curveSmoothness: 0.35,
-                                      color: AppColors.forecast,
-                                      barWidth: 2,
-                                      dashArray: [6, 4],
-                                      dotData: FlDotData(
-                                        show: true,
-                                        checkToShowDot: (spot, _) {
-                                          if (peakForecastIdx == null) {
-                                            return false;
-                                          }
-                                          return spot.x ==
-                                              splitX + peakForecastIdx + 1;
-                                        },
-                                        getDotPainter:
-                                            (spot, percent, barData, index) =>
-                                                FlDotCirclePainter(
-                                                  radius: 4,
-                                                  color: AppColors.forecast,
-                                                  strokeWidth: 2,
-                                                  strokeColor:
-                                                      AppColors.background,
-                                                ),
-                                      ),
-                                      belowBarData: BarAreaData(
-                                        show: true,
-                                        gradient: LinearGradient(
-                                          begin: Alignment.topCenter,
-                                          end: Alignment.bottomCenter,
-                                          colors: [
-                                            AppColors.forecast.withAlpha(40),
-                                            AppColors.forecast.withAlpha(0),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                ],
+                                lineBarsData: [for (final b in bars) b.$2],
                               ),
                             ),
                           ),
@@ -982,12 +1532,6 @@ class _ChartSectionState extends State<_ChartSection> {
                 },
               ),
             ),
-            if (forecast != null) ...[
-              const SizedBox(height: 16),
-              const Divider(),
-              const SizedBox(height: 12),
-              _ForecastSummary(forecast: forecast),
-            ],
           ],
         ),
       ),
@@ -1003,70 +1547,66 @@ class _ChartSectionState extends State<_ChartSection> {
   }
 }
 
-// ─── Forecast Summary ─────────────────────────────────────────────────────────
-class _ForecastSummary extends StatelessWidget {
-  final List<double> forecast;
-  const _ForecastSummary({required this.forecast});
+// ─── Why So Calm? ─────────────────────────────────────────────────────────────
+const List<(IconData, String, String)> _kReasons = [
+  (
+    Icons.balance_rounded,
+    'It plays it safe',
+    'The model was trained to be as little wrong as possible on average. '
+        'When it can\'t tell which day a storm will hit, its safest bet is a '
+        'little rain every day, so one big downpour gets smeared into days of '
+        'drizzle.',
+  ),
+  (
+    Icons.bolt_rounded,
+    'Storms form in hours',
+    'Tropical downpours grow from clouds a few kilometres wide, often in a '
+        'single afternoon. Weather is chaotic: tiny differences snowball, so '
+        'beyond about two weeks nobody can say which day it will pour, not '
+        'even supercomputers.',
+  ),
+  (
+    Icons.sensors_rounded,
+    'It sees one weather station',
+    'It reads 30 days of temperature, humidity, sunshine, wind and rain from '
+        'a single station. It can\'t see satellites, ocean temperatures, or '
+        'big patterns such as El Niño and the Madden–Julian Oscillation that '
+        'bring wet and dry spells.',
+  ),
+  (
+    Icons.calendar_view_week_rounded,
+    'So we ask a better question',
+    'Not "how many mm on 14 April?" but "how likely is a rainy week?". '
+        'Long-range outlooks from weather agencies, BMKG included, also use '
+        'categories and chances rather than exact amounts.',
+  ),
+];
 
+String get _technicalNote =>
+    'The models predict log(rain + 1) for each of the next 30 days. A hedge '
+    'across many possible futures, converted back to millimetres, lands far '
+    'below the storm days, and even below the true average. That is the flat '
+    'line you see with "Raw output (mm)".\n\n'
+    'We read each value as a wetness score instead. Dividing it by the '
+    'log-rain of a typical wet day (about '
+    '${(math.exp(kWetDayLogRain) - 1).round()} mm) gives a rough chance of '
+    'rain, and adding up the chances gives the expected number of rainy days. '
+    'It is an estimate, not a calibrated probability. "Show Observed Rainfall" '
+    'shows how well it holds up.';
+
+class _WhyCalmCard extends StatefulWidget {
   @override
-  Widget build(BuildContext context) {
-    final total = forecast.fold(0.0, (a, b) => a + b);
-    final avg = total / forecast.length;
-    final peak = forecast.reduce((a, b) => a > b ? a : b);
-    final rainyDays = forecast.where((v) => v >= 1.0).length;
-
-    // 2×2 grid to avoid overflow on narrow screens
-    return Column(
-      children: [
-        Row(
-          children: [
-            _StatChip(
-              icon: Icons.water_drop_outlined,
-              label: 'Total',
-              value: '${total.toStringAsFixed(1)} mm',
-              accent: AppColors.forecast,
-            ),
-            const SizedBox(width: 8),
-            _StatChip(
-              icon: Icons.show_chart_rounded,
-              label: 'Avg/Day',
-              value: '${avg.toStringAsFixed(1)} mm',
-              accent: AppColors.forecast,
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            _StatChip(
-              icon: Icons.arrow_upward_rounded,
-              label: 'Peak',
-              value: '${peak.toStringAsFixed(1)} mm',
-              accent: AppColors.forecast,
-            ),
-            const SizedBox(width: 8),
-            _StatChip(
-              icon: Icons.cloud_outlined,
-              label: 'Rainy Days',
-              value: '$rainyDays / 30',
-              accent: AppColors.forecast,
-            ),
-          ],
-        ),
-      ],
-    );
-  }
+  State<_WhyCalmCard> createState() => _WhyCalmCardState();
 }
 
-// ─── Forecast Data Table ──────────────────────────────────────────────────────
-class _ForecastDataTable extends StatelessWidget {
+class _WhyCalmCardState extends State<_WhyCalmCard> {
+  bool _expanded = false;
+  bool _showDetails = false;
+
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<ForecastProvider>();
-    final forecast = provider.forecastData;
-    final dates = provider.historicalDates;
-
-    if (forecast == null || forecast.isEmpty) return const SizedBox.shrink();
+    if (provider.forecastData == null) return const SizedBox.shrink();
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -1074,128 +1614,38 @@ class _ForecastDataTable extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                _SectionLabel(label: '30-Day Forecast Detail'),
-                const Spacer(),
-                _Badge(label: 'FORECAST', color: AppColors.forecast),
-              ],
-            ),
-            const SizedBox(height: 12),
-            // Header
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: AppColors.surfaceAlt,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: AppColors.border),
-              ),
+            GestureDetector(
+              onTap: () => setState(() => _expanded = !_expanded),
+              behavior: HitTestBehavior.opaque,
               child: Row(
                 children: [
-                  _HeaderCell(label: 'Day', flex: 1),
-                  _HeaderCell(label: 'Date', flex: 2),
-                  _HeaderCell(label: 'Rainfall', flex: 2),
-                  _HeaderCell(label: 'Category', flex: 2),
+                  Expanded(
+                    child: _SectionLabel(
+                      label: 'Why doesn\'t it predict the big storms?',
+                    ),
+                  ),
+                  AnimatedRotation(
+                    turns: _expanded ? 0.5 : 0,
+                    duration: const Duration(milliseconds: 200),
+                    child: const Icon(
+                      Icons.expand_more_rounded,
+                      size: 20,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
                 ],
               ),
             ),
-            const SizedBox(height: 4),
-            ListView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: forecast.length,
-              itemBuilder: (context, i) {
-                final mm = forecast[i];
-                final cat = categorize(mm);
-                final date = dates.isNotEmpty
-                    ? dates.last.add(Duration(days: i + 1))
-                    : DateTime.now().add(Duration(days: i + 1));
-                final dateStr =
-                    '${date.year}/${date.month.toString().padLeft(2, '0')}/${date.day.toString().padLeft(2, '0')}';
-                final isEven = i % 2 == 0;
-
-                return Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 9,
-                  ),
-                  decoration: BoxDecoration(
-                    color: isEven
-                        ? Colors.transparent
-                        : AppColors.surfaceAlt.withAlpha(60),
-                    border: const Border(
-                      bottom: BorderSide(color: AppColors.border, width: 0.5),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        flex: 1,
-                        child: Text(
-                          '${i + 1}',
-                          style: GoogleFonts.inter(
-                            color: AppColors.textPrimary,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        flex: 2,
-                        child: Text(
-                          dateStr,
-                          style: GoogleFonts.inter(
-                            color: AppColors.textPrimary,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        flex: 2,
-                        child: Text(
-                          '${mm.toStringAsFixed(2)} mm',
-                          style: GoogleFonts.inter(
-                            color: AppColors.textPrimary,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      Expanded(flex: 2, child: _CategoryChip(category: cat)),
-                    ],
-                  ),
-                );
-              },
-            ),
-            const SizedBox(height: 12),
-            const Divider(),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 12,
-              runSpacing: 6,
-              children: RainfallCategory.values.map((cat) {
-                return Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        color: cat.color,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      '${cat.label}${_rangeLabel(cat)}',
-                      style: GoogleFonts.inter(
-                        color: AppColors.textPrimary,
-                        fontSize: 10,
-                      ),
-                    ),
-                  ],
-                );
-              }).toList(),
+            AnimatedSize(
+              duration: const Duration(milliseconds: 250),
+              curve: Curves.easeOut,
+              alignment: Alignment.topCenter,
+              child: _expanded
+                  ? Padding(
+                      padding: const EdgeInsets.only(top: 16),
+                      child: _buildReasons(),
+                    )
+                  : const SizedBox(width: double.infinity),
             ),
           ],
         ),
@@ -1203,17 +1653,103 @@ class _ForecastDataTable extends StatelessWidget {
     );
   }
 
-  String _rangeLabel(RainfallCategory cat) {
-    switch (cat) {
-      case RainfallCategory.dry:
-        return ' (< 1 mm)';
-      case RainfallCategory.light:
-        return ' (1–10 mm)';
-      case RainfallCategory.moderate:
-        return ' (10–50 mm)';
-      case RainfallCategory.heavy:
-        return ' (> 50 mm)';
-    }
+  Widget _buildReasons() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final (icon, title, body) in _kReasons)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: AppColors.primaryDim,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(icon, size: 18, color: AppColors.primary),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: GoogleFonts.inter(
+                          color: AppColors.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        body,
+                        style: GoogleFonts.inter(
+                          color: AppColors.textPrimary.withAlpha(200),
+                          fontSize: 12.5,
+                          height: 1.55,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        GestureDetector(
+          onTap: () => setState(() => _showDetails = !_showDetails),
+          behavior: HitTestBehavior.opaque,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _showDetails
+                      ? 'Hide the technical bit'
+                      : 'For the curious: how the chance is worked out',
+                  style: GoogleFonts.inter(
+                    color: AppColors.primary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Icon(
+                  _showDetails
+                      ? Icons.expand_less_rounded
+                      : Icons.expand_more_rounded,
+                  size: 18,
+                  color: AppColors.primary,
+                ),
+              ],
+            ),
+          ),
+        ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+          alignment: Alignment.topCenter,
+          child: _showDetails
+              ? Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    _technicalNote,
+                    style: GoogleFonts.inter(
+                      color: AppColors.textPrimary.withAlpha(200),
+                      fontSize: 12,
+                      height: 1.6,
+                    ),
+                  ),
+                )
+              : const SizedBox(width: double.infinity),
+        ),
+      ],
+    );
   }
 }
 
@@ -1224,7 +1760,7 @@ class _ErrorBanner extends StatelessWidget {
     final error = context.watch<ForecastProvider>().errorMessage;
     if (error == null) return const SizedBox.shrink();
     return Padding(
-      padding: const EdgeInsets.only(top: 4),
+      padding: const EdgeInsets.only(bottom: 12),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: BoxDecoration(
@@ -1327,18 +1863,30 @@ class _Badge extends StatelessWidget {
   }
 }
 
-class _SmallButton extends StatelessWidget {
+/// Legend entry for the shaded chance-of-rain columns.
+class _LegendSwatch extends StatelessWidget {
   final String label;
-  final IconData icon;
-  final VoidCallback? onTap;
-  const _SmallButton({required this.label, required this.icon, this.onTap});
+  const _LegendSwatch({required this.label});
 
   @override
   Widget build(BuildContext context) {
-    return OutlinedButton.icon(
-      onPressed: onTap,
-      icon: Icon(icon, size: 15),
-      label: Text(label),
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 12,
+          height: 12,
+          decoration: BoxDecoration(
+            color: AppColors.forecast.withAlpha(70),
+            borderRadius: BorderRadius.circular(3),
+          ),
+        ),
+        const SizedBox(width: 5),
+        Text(
+          label,
+          style: GoogleFonts.inter(color: AppColors.textPrimary, fontSize: 10),
+        ),
+      ],
     );
   }
 }
@@ -1459,47 +2007,53 @@ class _ZoomButton extends StatelessWidget {
   }
 }
 
-class _HeaderCell extends StatelessWidget {
+/// Checkbox-style pill, e.g. for toggling an extra chart line.
+class _ToggleChip extends StatelessWidget {
   final String label;
-  final int flex;
-  const _HeaderCell({required this.label, required this.flex});
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _ToggleChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Expanded(
-      flex: flex,
-      child: Text(
-        label.toUpperCase(),
-        style: GoogleFonts.inter(
-          color: AppColors.textPrimary,
-          fontSize: 9,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.8,
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.forecastDim : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: selected
+                ? AppColors.forecast.withAlpha(120)
+                : AppColors.border,
+          ),
         ),
-      ),
-    );
-  }
-}
-
-class _CategoryChip extends StatelessWidget {
-  final RainfallCategory category;
-  const _CategoryChip({required this.category});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-      decoration: BoxDecoration(
-        color: category.color.withAlpha(25),
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: category.color.withAlpha(80)),
-      ),
-      child: Text(
-        category.label,
-        style: GoogleFonts.inter(
-          color: category.color,
-          fontSize: 10,
-          fontWeight: FontWeight.w600,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              selected
+                  ? Icons.check_box_rounded
+                  : Icons.check_box_outline_blank_rounded,
+              size: 14,
+              color: AppColors.textPrimary,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: GoogleFonts.inter(
+                color: AppColors.textPrimary,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
         ),
       ),
     );
